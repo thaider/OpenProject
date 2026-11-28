@@ -70,7 +70,7 @@ class ApiOpenProjectMove extends ApiOpenProjectBase {
 			'from' => (int)basename( $from_href ),
 			'project' => (int)$moved->project_id,
 			'projectTitle' => $moved->project,
-			'projectHref' => $GLOBALS['wgOpenProjectURL'] . '/projects/' . $moved->project_id . '/backlogs',
+			'projectHref' => Hooks::getProjectHref( $moved->project_id, $this->getUser() ),
 			'hours' => $sums['hours']['nochildren'],
 			'html' => $html,
 		] );

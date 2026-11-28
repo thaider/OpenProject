@@ -9,9 +9,15 @@ use Wikimedia\ParamValidator\ParamValidator;
  */
 class ApiOpenProjectMeta extends ApiOpenProjectBase {
 
-	/* Limit the projects to $wgOpenProjectProjects if set (numeric IDs or identifiers) and sort them alphabetically*/
+	/* Limit the projects to $wgOpenProjectProjects if set (numeric IDs or identifiers) and sort them alphabetically.
+	 * Entries are either 'project' or 'project' => 'URL' (see Hooks::getProjectHref).
+	 * Note: wanting to set custom urls makes it a filter for task creation, so list all projects in $wgOpenProjectProjects, not just those with a custom URL.
+	 */
 	protected static function filterProjects( $collection ) {
-		$allowed = array_map( 'strtolower', array_map( 'strval', $GLOBALS['wgOpenProjectProjects'] ?? [] ) );
+		$allowed = [];
+		foreach( $GLOBALS['wgOpenProjectProjects'] ?? [] as $key => $value ) {
+			$allowed[] = strtolower( (string)( is_string( $key ) ? $key : $value ) );
+		}
 		$projects = [];
 		foreach( $collection->_embedded->elements ?? [] as $element ) {
 			if( $allowed && !in_array( (string)$element->id, $allowed, true )
