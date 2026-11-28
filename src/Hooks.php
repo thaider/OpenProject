@@ -3,6 +3,7 @@
 namespace MediaWiki\Extension\OpenProject;
 
 use MediaWiki\MediaWikiServices;
+use MediaWiki\User\UserIdentity;
 
 /**
  * Hooks for OpenProject
@@ -12,6 +13,7 @@ use MediaWiki\MediaWikiServices;
  */
 class Hooks {
 	protected static $call_api_cache = [];
+	protected static $project_identifiers = [];
 
 	static function onGetPreferences( $user, &$preferences ) {
 		$preferences['openproject-apikey'] = array(
@@ -91,7 +93,7 @@ class Hooks {
 		$work_packages = self::getWorkPackages( $parser, $options );
 
 		$options['story_points'] = true;
-		$list = self::WorkPackageList( $work_packages, $options );
+		$list = self::WorkPackageList( $work_packages, $options, $parser->getUserIdentity() );
 
 		return array( $list, 'noparse' => true, 'isHTML' => true );
 	}
@@ -221,7 +223,7 @@ class Hooks {
 		$href = $GLOBALS['wgOpenProjectURL'] . '/versions/' . $version;
 		$heading = '<p><b>Work Packages</b> (' . $response->count . ' from ' . $response->total . ' are shown – <a href="' . $href . '">see all on openproject</a>)</p>';
 		$list = '<div class="op-version">' . $heading;
-		$list .= self::WorkPackageList( $work_packages, $params );
+		$list .= self::WorkPackageList( $work_packages, $params, $parser->getUserIdentity() );
 		$list .= '</div>';
 
 		return array( $list, 'noparse' => true, 'isHTML' => true );
@@ -523,7 +525,7 @@ class Hooks {
 				$sums = self::summarizeWorkPackages( $version['work_packages'] );
 				$list .= ' - <span style="text-transform:none"><span class="op-version-hours">' . $sums['hours']['nochildren'] . '</span>h verbleibend</span>';
 				$list .= '</th><th class="semorg-showedit"></th></tr>';
-				$list .= self::WorkPackageList( $version['work_packages'], $options + [ 'version_id' => $version['version']->id, 'version_name' => $version['version']->name ] );
+				$list .= self::WorkPackageList( $version['work_packages'], $options + [ 'version_id' => $version['version']->id, 'version_name' => $version['version']->name ], $parser->getUserIdentity() );
 				// add a task for a project that has no tasks in this version yet
 				$list .= '<tr><td colspan="2" class="border-right">' . self::addTaskButton( null, $version['version']->id, $version['version']->name ) . '</td><td class="semorg-showedit"></td></tr>';
 			}
@@ -555,7 +557,7 @@ class Hooks {
 		$href = $GLOBALS['wgOpenProjectURL'] . '/projects/' . $project;
 		$heading = '<p><b>Work Packages</b> (' . $response->count . ' from ' . $response->total . ' are shown – <a href="' . $href . '">see all on openproject</a>)</p>';
 		$list = '<div class="op-version">' . $heading;
-		$list .= self::WorkPackageList( $work_packages, $params );
+		$list .= self::WorkPackageList( $work_packages, $params, $parser->getUserIdentity() );
 		$list .= '</div>';
 
 		return array( $list, 'noparse' => true, 'isHTML' => true );
@@ -704,10 +706,11 @@ class Hooks {
 	 *
 	 * @param array $work_packages
 	 * @param array $options Options
+	 * @param UserIdentity $user User viewing the list
 	 *
 	 * @return string HTML code for work package list
 	 */
-	static function WorkPackageList( $work_packages, $options ) {
+	static function WorkPackageList( $work_packages, $options, UserIdentity $user ) {
 		$list = '';
 		$options['hide_assignee'] = true;
 
@@ -733,7 +736,8 @@ class Hooks {
 
 				foreach( $cluster as $id => &$project ) {
 					$cluster_hours = self::summarizeWorkPackages( $project['work_packages'] );
-					$cluster_heading = '<a href="' . $project['href'] . '">' . $project['title'] . '</a>' . ( isset( $options['story_points'] ) && $options['story_points'] ? ' <small>(' . $project['storyPoints'] . ')</small>' : '' );
+					$project['href'] = self::getProjectHref( $id, $user );
+					$cluster_heading = '<a href="' . htmlspecialchars( $project['href'] ) . '">' . $project['title'] . '</a>' . ( isset( $options['story_points'] ) && $options['story_points'] ? ' <small>(' . $project['storyPoints'] . ')</small>' : '' );
 					$cluster_heading_template = \Title::newFromText( 'Template:op-cluster-heading' );
 					if( $cluster_heading_template->exists() ) {
 						$cluster_heading = $GLOBALS['wgParser']->recursiveTagParse( '{{op-cluster-heading
@@ -870,6 +874,45 @@ class Hooks {
 
 
 	/**
+	 * Get the link for a project name in work package lists
+	 * used for projects listed in $wgOpenProjectProjects ('identifier' => 'https://...'),
+	 * otherwise the default backlog of the project. 
+	 * (http:// or https:// must be included in the URL else it will be ignored)
+	 *
+	 * @param int|string $project_id Numeric ID of the project
+	 * @param UserIdentity $user User whose API token is used to look up the identifier
+	 *
+	 * @return String URL
+	 */
+	static function getProjectHref( $project_id, UserIdentity $user ) {
+		$links = [];
+		foreach( $GLOBALS['wgOpenProjectProjects'] ?? [] as $identifier => $url ) {
+			if( is_string( $identifier ) && preg_match( '|^https?://|i', (string)$url ) ) {
+				$links[strtolower( $identifier )] = $url;
+			}
+		}
+
+		if( $links ) {
+			// work packages only contain the numeric ID of their project, not the identifier
+			$user_id = $user->getId();
+			if( !isset( self::$project_identifiers[$user_id] ) ) {
+				list( , $response ) = OpenProjectClient::cachedGet( 'projects', [ 'pageSize' => 1000 ], $user );
+				self::$project_identifiers[$user_id] = [];
+				foreach( $response->_embedded->elements ?? [] as $project ) {
+					self::$project_identifiers[$user_id][$project->id] = strtolower( $project->identifier ?? '' );
+				}
+			}
+			$identifier = self::$project_identifiers[$user_id][$project_id] ?? '';
+			if( isset( $links[$identifier] ) ) {
+				return $links[$identifier];
+			}
+		}
+
+		return $GLOBALS['wgOpenProjectURL'] . '/projects/' . $project_id . '/backlogs';
+	}
+
+
+	/**
 	 * Cluster work packages by project
 	 *
 	 * @param Array $work_packages
@@ -880,11 +923,8 @@ class Hooks {
 		$cluster = [];
 		foreach( $work_packages as $package ) {
 			if( !isset( $cluster[$package->project_id] ) ) {
-				$href = $GLOBALS['wgOpenProjectURL'] . '/projects/' . $package->project_id . '/backlogs';
-
 				$cluster[$package->project_id] = [
 					'title' => $package->project,
-					'href' => $href,
 					'hours' => [
 						'open' => [
 							'estimated' => 0,
